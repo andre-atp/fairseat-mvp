@@ -114,3 +114,12 @@ npm start
 ```
 
 Each demo account receives 0.05 POL for gas (`FUND_AMOUNT`), so the platform wallet needs about 0.5 POL. Time jumps ("Demo: jump to…") only work on the local chain.
+
+## Authors
+
+Project developed for INE5458 (Blockchain e Criptomoedas), UFSC.
+
+- André Thiago Pfleger
+- Eduardo Favacho de Queiroz Filho
+- Erik Orsolin de Paula
+- Maria Júlia de Melo Honorato
