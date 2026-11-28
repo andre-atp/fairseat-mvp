@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FairSeat · Organizer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <div class="row space">
+      <div><h1>Organizer dashboard</h1><p class="sub">Ilha Live Produções · every number below is read from the event contract.</p></div>
+      <label>Event <select id="evSel"></select></label>
+    </div>
+    <div id="dash"><p class="muted">Loading…</p></div>
+
+    <h2>Create a new event</h2>
+    <div class="card">
+      <div class="row">
+        <label>Name <input id="nName" value="Sunset Session" size="28"></label>
+        <label>Starts in (hours) <input id="nStart" type="number" value="72"></label>
+        <label>Full price (R$) <input id="nFull" type="number" value="100"></label>
+        <label>Full-price seats <input id="nFullCap" type="number" value="60"></label>
+        <label>Meia seats <input id="nHalfCap" type="number" value="40"></label>
+        <label>Sporting event <select id="nSports"><option value="0">No (cap 110%)</option><option value="1">Yes (cap 100%)</option></select></label>
+      </div>
+      <p class="muted">Rules are fixed when the contract is deployed: nobody can change the cap, fees or refund terms afterwards. The contract rejects events with less than 40% meia-entrada seats (Law 12.933/2013).</p>
+      <button id="createBtn">Deploy event contract</button>
+    </div>
+  </main>
+  <script src="common.js"></script>
+  <script>
+    FS.header("organizer.html", "Organizer");
+    const $ = (id) => document.getElementById(id);
+    let cfg;
+
+    async function boot() {
+      cfg = await FS.api("/api/config");
+      const events = await FS.api("/api/events");
+      const keep = $("evSel").value;
+      $("evSel").innerHTML = events.map((e) => `<option value="${e.address}" ${e.address === keep ? "selected" : ""}>${FS.esc(e.name)}</option>`).join("");
+      $("evSel").onchange = load;
+      if (events.length) load(); else $("dash").innerHTML = '<p class="muted">No events yet.</p>';
+    }
+
+    async function load() {
+      const e = await FS.api(`/api/events/${$("evSel").value}`);
+      const L = e.ledger;
+      const resales = e.tickets.filter((t) => t.acquiredBy === "resale").length;
+      const listed = e.tickets.filter((t) => t.listingPrice !== "0").length;
+      const sold = e.categories.reduce((s, c) => s + c.sold, 0), cap = e.categories.reduce((s, c) => s + c.capacity, 0);
+      const settleAt = e.startsAt + e.settlementDelay;
+      $("dash").innerHTML = `
+      <div class="grid">
+        <div class="card"><div class="muted">Status</div><div class="kpi">${FS.statusPill(e.status)}</div><div class="muted">${FS.date(e.startsAt)} · resale closes ${FS.date(e.resaleClosesAt)}</div></div>
+        <div class="card"><div class="muted">Tickets sold</div><div class="kpi">${sold} / ${cap}</div><div class="muted">${e.checkIns} checked in · ${listed} listed for resale</div></div>
+        <div class="card"><div class="muted">Meia-entrada (public counter)</div><div class="kpi">${e.meia.halfSold} / ${e.meia.halfCapacity}</div><div class="muted">${Math.round(100 * e.meia.halfCapacity / e.meia.totalCapacity)}% of capacity reserved (law: at least 40%)</div></div>
+        <div class="card"><div class="muted">Resales so far</div><div class="kpi">${resales}</div><div class="muted">Royalties earned: <b>${FS.brl(L.royaltiesHeld)}</b></div></div>
+      </div>
+      <h2>Money for this event</h2>
+      <div class="grid">
+        <div class="card"><table class="ledger">
+          <tr><td>Face value held for you</td><td class="num">${FS.brl(L.faceHeld)}</td></tr>
+          <tr><td>Resale royalties held for you</td><td class="num">${FS.brl(L.royaltiesHeld)}</td></tr>
+          <tr><td>FairSeat fees (unearned until the event)</td><td class="num">${FS.brl(L.platformFeesHeld)}</td></tr>
+          <tr><td>Owed to resale sellers</td><td class="num">${FS.brl(L.sellerProceedsOwed)}</td></tr>
+          <tr><td>Refunds owed to fans</td><td class="num">${FS.brl(L.refundsOwed)}</td></tr>
+          <tr><td>Released to you / FairSeat</td><td class="num">${FS.brl(L.organizerOwed)} / ${FS.brl(L.platformOwed)}</td></tr>
+          <tr><td><b>Ledger requires at the PSP</b></td><td class="num"><b>${FS.brl(L.requiredReserves)}</b></td></tr>
+          <tr><td><b>PSP escrow balance</b></td><td class="num"><b>${FS.brl(L.pspEscrow)}</b> ${L.consistent ? '<span class="pill good">matches</span>' : '<span class="pill bad">mismatch</span>'}</td></tr>
+        </table></div>
+        <div class="card">
+          <h3>Actions</h3>
+          <div class="row" style="margin-top:8px">
+            <button class="ghost" id="closeBtn" ${e.status !== "Scheduled" ? "disabled" : ""}>Close resale (doors opening)</button>
+            <button class="bad" id="cancelBtn" ${e.status !== "Scheduled" ? "disabled" : ""}>Cancel event</button>
+          </div>
+          <p class="muted">Cancelling refunds every unused ticket automatically by Pix: each holder gets back what they paid.</p>
+          <div class="row" style="margin-top:8px">
+            <button id="completeBtn" ${e.status !== "Scheduled" ? "disabled" : ""}>Settle after the event</button>
+            ${cfg.isLocal ? `<button class="ghost" id="timeBtn">Demo: jump to ${FS.date(settleAt + 60)}</button>` : ""}
+          </div>
+          <p class="muted">Settlement is allowed ${Math.round(e.settlementDelay / 3600)} h after the start and only if a fresh PSP attestation covers everything the ledger owes. Chain time now: ${FS.date(e.now)}.</p>
+        </div>
+      </div>
+      <h2>Tickets</h2>
+      <div class="card"><table><tr><th>#</th><th>Category</th><th>Holder</th><th>Status</th><th>Acquired</th><th class="num">Holder paid</th><th class="num">Listed at</th></tr>
+        ${e.tickets.map((t) => `<tr><td>${t.tokenId}</td><td>${FS.esc(t.categoryName)}</td><td>${FS.esc(t.ownerName || FS.short(t.owner))}</td><td>${FS.statusPill(t.status)}</td><td>${t.acquiredBy}</td><td class="num">${FS.brl(t.holderPaid)}</td><td class="num">${t.listingPrice !== "0" ? FS.brl(t.listingPrice) : "–"}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">No tickets yet</td></tr>'}
+      </table></div>
+      <h2>On-chain activity</h2>
+      <div class="card" id="log"><p class="muted">Loading…</p></div>`;
+
+      $("closeBtn").onclick = (ev) => FS.run(ev.target, async () => { await FS.api(`/api/events/${e.address}/close-resale`, {}); FS.toast("Resale closed"); load(); });
+      $("cancelBtn").onclick = (ev) => { if (confirm("Cancel the event? All unused tickets will be refunded.")) FS.run(ev.target, async () => {
+        const r = await FS.api(`/api/events/${e.address}/cancel`, {});
+        FS.modal(`<h3>Event cancelled</h3><p>${r.refunds.length} refunds paid by Pix:</p><table>${r.refunds.map((x) => `<tr><td>Ticket #${x.tokenId}</td><td>${FS.esc((cfg.users.find((u) => u.address.toLowerCase() === x.holder.toLowerCase()) || {}).name || FS.short(x.holder))}</td><td class="num">${FS.brl(x.amount)}</td></tr>`).join("")}</table>
+          ${r.sellers.length ? `<p>Resale sellers paid what they were owed:</p><table>${r.sellers.map((s) => `<tr><td>${FS.esc(s.to)}</td><td class="num">${FS.brl(s.amount)}</td></tr>`).join("")}</table>` : ""}`);
+        load();
+      }); };
+      $("completeBtn").onclick = (ev) => FS.run(ev.target, async () => {
+        const r = await FS.api(`/api/events/${e.address}/complete`, {});
+        FS.modal(`<h3>Event settled</h3><p>Paid to organizer: <b>${FS.brl(r.organizer)}</b> (face value + royalties)<br>Paid to FairSeat: <b>${FS.brl(r.platform)}</b> (fees)</p>${r.sellers.map((s) => `<p>Paid to ${FS.esc(s.to)}: ${FS.brl(s.amount)}</p>`).join("")}`);
+        load();
+      }).catch(() => {});
+      if ($("timeBtn")) $("timeBtn").onclick = (ev) => FS.run(ev.target, async () => { await FS.api("/api/dev/advance-time", { seconds: settleAt + 60 - e.now }); FS.toast("Chain time moved forward"); load(); });
+      const log = await FS.api(`/api/events/${e.address}/log`);
+      $("log").innerHTML = `<table><tr><th>Block</th><th>Event</th><th>Details</th></tr>${log.map((l) => `<tr><td>${l.block}</td><td><b>${l.name}</b></td><td class="mono">${Object.entries(l.args).filter(([k]) => !["paymentId"].includes(k)).map(([k, v]) => `${k}=${v.length > 20 ? FS.short(v) : v}`).join(" · ")}</td></tr>`).join("")}</table>`;
+    }
+
+    $("createBtn").onclick = (ev) => FS.run(ev.target, async () => {
+      const full = Math.round(Number($("nFull").value) * 100);
+      const e = await FS.api("/api/events", {
+        userId: "organizer", name: $("nName").value, startsInHours: Number($("nStart").value), sports: $("nSports").value === "1",
+        categories: [
+          { name: "Inteira (full price)", face: full, capacity: Number($("nFullCap").value), half: false },
+          { name: "Meia-entrada", face: Math.round(full / 2), capacity: Number($("nHalfCap").value), half: true },
+        ],
+      });
+      FS.toast("Event contract deployed");
+      await boot(); $("evSel").value = e.address; load();
+    }).catch(() => {});
+
+    boot().catch((e) => FS.toast(e.message, true));
+  </script>
+</body>
+</html>

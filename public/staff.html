@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FairSeat · Door staff</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <div class="row space">
+      <div><h1>Door scanner</h1><p class="sub">Works without internet: tickets are checked against a signed snapshot on this device.</p></div>
+      <div class="row">
+        <span id="net" class="pill good">Online</span>
+        <button class="ghost" id="netBtn">Go offline</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label>Event <select id="evSel"></select></label>
+        <button id="snapBtn">Download snapshot</button>
+        <span class="muted" id="snapInfo">No snapshot on this device yet.</span>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:14px">
+      <div class="card">
+        <h3>Scan</h3>
+        <div class="row"><button class="ghost" id="camBtn">Use camera</button></div>
+        <video id="video" playsinline muted style="display:none;margin-top:10px"></video>
+        <canvas id="canvas" style="display:none"></canvas>
+        <label style="margin-top:12px">Or paste the code from the fan app
+          <input id="code" placeholder="FS1.0x…">
+        </label>
+        <button id="checkBtn" style="margin-top:8px">Validate</button>
+      </div>
+      <div class="card"><div id="verdict" class="muted">Waiting for a ticket…</div></div>
+    </div>
+
+    <h2>Check-ins on this device</h2>
+    <div class="card">
+      <div class="row space"><span id="queueInfo" class="muted"></span><div class="row"><button class="ghost" id="clearBtn">Clear this device</button><button id="syncBtn">Sync to blockchain</button></div></div>
+      <table id="queue" style="margin-top:10px"></table>
+    </div>
+  </main>
+  <script src="/vendor/ethers.js"></script>
+  <script src="/vendor/jsqr.js"></script>
+  <script src="common.js"></script>
+  <script>
+    FS.header("staff.html", "Door staff");
+    let cfg, offline = false, snapshot = null;
+    const $ = (id) => document.getElementById(id);
+    const local = (k, v) => v === undefined ? JSON.parse(localStorage.getItem(k) || "null") : localStorage.setItem(k, JSON.stringify(v));
+
+    function setOffline(v) {
+      offline = v;
+      $("net").textContent = v ? "Offline" : "Online";
+      $("net").className = "pill " + (v ? "bad" : "good");
+      $("netBtn").textContent = v ? "Back online" : "Go offline";
+      $("snapBtn").disabled = v; $("syncBtn").disabled = v;
+    }
+    $("netBtn").onclick = () => setOffline(!offline);
+
+    async function boot() {
+      cfg = await FS.api("/api/config");
+      local("fs-config", cfg);
+      const events = await FS.api("/api/events");
+      $("evSel").innerHTML = events.map((e) => `<option value="${e.address}">${FS.esc(e.name)}</option>`).join("");
+      $("evSel").onchange = loadLocal;
+      loadLocal();
+    }
+
+    function key() { return `fs-snapshot-${$("evSel").value.toLowerCase()}`; }
+    function queueKey() { return `fs-checkins-${$("evSel").value.toLowerCase()}`; }
+
+    function loadLocal() {
+      snapshot = local(key());
+      $("snapInfo").textContent = snapshot ? `Snapshot from ${new Date(snapshot.body.createdAt).toLocaleTimeString()} · ${snapshot.body.tickets.length} valid tickets · signature verified` : "No snapshot on this device yet.";
+      renderQueue();
+    }
+
+    $("snapBtn").onclick = (ev) => FS.run(ev.target, async () => {
+      const s = await FS.api(`/api/events/${$("evSel").value}/snapshot`);
+      const signer = ethers.verifyMessage(s.json, s.signature);
+      if (signer.toLowerCase() !== cfg.oracle.toLowerCase()) throw new Error("Snapshot signature does not match FairSeat's key");
+      const body = JSON.parse(s.json);
+      local(key(), { body, signature: s.signature });
+      loadLocal();
+      FS.toast(body.resaleClosed ? "Snapshot saved" : "Snapshot saved. Tip: close resale first so it cannot go stale.");
+    });
+
+    function b64urlToBytes(s) {
+      s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+      return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+    }
+
+    async function validate(code) {
+      code = code.trim();
+      const show = (ok, title, detail) => ($("verdict").innerHTML = `<div class="verdict ${ok ? "ok" : "no"}">${title}<small>${detail}</small></div>`);
+      if (!snapshot) return show(false, "No snapshot", "Download the snapshot before doors open.");
+      const parts = code.split(".");
+      if (parts.length !== 6 || parts[0] !== "FS1") return show(false, "Not a FairSeat code", "Unknown format.");
+      const [, event, tokenIdS, slotS, kid, sig] = parts;
+      const tokenId = Number(tokenIdS), slot = Number(slotS);
+      if (event !== snapshot.body.event.toLowerCase()) return show(false, "Wrong event", "This ticket is for another event.");
+      const t = snapshot.body.tickets.find((x) => x.tokenId === tokenId);
+      if (!t) return show(false, `Ticket #${tokenId} not valid`, "Not in the snapshot: already used, cancelled, refunded or invalidated (e.g. chargeback).");
+      const age = Math.abs(Date.now() / 1000 - slot);
+      if (age > 45) return show(false, "Expired code", `Code is ${Math.round(age)} s old. Screenshots do not work; ask for the live QR.`);
+      const dev = t.devices.find((d) => d.kid === kid);
+      if (!dev) return show(false, "Unknown device", "This phone is not registered to the ticket holder. Send to the help desk for an ID check.");
+      const pub = await crypto.subtle.importKey("jwk", dev.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, b64urlToBytes(sig), new TextEncoder().encode(`${event}|${tokenId}|${slot}`));
+      if (!ok) return show(false, "Forged code", "Signature does not match the holder's device.");
+      const q = local(queueKey()) || [];
+      const prev = q.find((x) => x.tokenId === tokenId);
+      if (prev) return show(false, `Already admitted #${tokenId}`, `Entered at ${new Date(prev.at).toLocaleTimeString()}.`);
+      q.push({ tokenId, holder: t.holder, category: t.category, at: Date.now(), offline, synced: false });
+      local(queueKey(), q);
+      renderQueue();
+      show(true, `Welcome! Ticket #${tokenId}`, `${FS.esc(t.holder)} · ${FS.esc(t.category)} · check ID: CPF ending ${FS.esc(t.cpfEnd)}${offline ? "<br>Validated offline" : ""}`);
+    }
+
+    $("checkBtn").onclick = () => validate($("code").value).catch((e) => FS.toast(e.message, true));
+
+    function renderQueue() {
+      const q = local(queueKey()) || [];
+      const pending = q.filter((x) => !x.synced).length;
+      $("queueInfo").textContent = `${q.length} admitted · ${pending} waiting to sync`;
+      $("queue").innerHTML = `<tr><th>Ticket</th><th>Holder</th><th>Time</th><th>Mode</th><th>On-chain</th></tr>` +
+        q.slice().reverse().map((x) => `<tr><td>#${x.tokenId}</td><td>${FS.esc(x.holder)}</td><td>${new Date(x.at).toLocaleTimeString()}</td><td>${x.offline ? "offline" : "online"}</td><td>${x.synced ? (x.rejected ? `<span class="pill bad">${x.rejected}</span>` : '<span class="pill good">recorded</span>') : '<span class="pill warn">pending</span>'}</td></tr>`).join("");
+    }
+
+    $("syncBtn").onclick = (ev) => FS.run(ev.target, async () => {
+      const q = local(queueKey()) || [];
+      const pending = q.filter((x) => !x.synced);
+      if (!pending.length) return FS.toast("Nothing to sync");
+      const r = await FS.api(`/api/events/${$("evSel").value}/checkins`, { staffUserId: "staff", tokenIds: pending.map((x) => x.tokenId), offline: pending.filter((x) => x.offline).map((x) => x.tokenId) });
+      pending.forEach((x) => { x.synced = true; const rej = r.rejected.find((y) => y.tokenId === x.tokenId); if (rej) x.rejected = `rejected: ${rej.status}`; });
+      local(queueKey(), q);
+      renderQueue();
+      FS.toast(`${r.accepted.length} check-ins recorded on-chain${r.rejected.length ? `, ${r.rejected.length} flagged` : ""}`);
+    });
+
+    $("clearBtn").onclick = () => {
+      if (!confirm("Delete the snapshot and check-ins stored on this device?")) return;
+      Object.keys(localStorage).filter((k) => k.startsWith("fs-snapshot-") || k.startsWith("fs-checkins-")).forEach((k) => localStorage.removeItem(k));
+      $("verdict").innerHTML = "Waiting for a ticket…"; loadLocal();
+    };
+
+    // Camera scanning with jsQR
+    $("camBtn").onclick = async () => {
+      const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        video.srcObject = stream; video.style.display = "block"; await video.play();
+        let last = "";
+        const tick = () => {
+          if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+            const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const res = jsQR(img.data, img.width, img.height);
+            if (res && res.data !== last) { last = res.data; $("code").value = res.data; validate(res.data); }
+          }
+          requestAnimationFrame(tick);
+        };
+        tick();
+      } catch (e) { FS.toast("Camera not available: " + e.message, true); }
+    };
+
+    boot().catch((e) => FS.toast(e.message, true));
+  </script>
+</body>
+</html>

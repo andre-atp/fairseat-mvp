@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FairSeat · Platform &amp; PSP console</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <h1>Platform &amp; PSP console</h1>
+    <p class="sub">The mock PSP holds the money in one escrow account per event. Reconciliation compares it with the contract ledger and posts the result on-chain.</p>
+
+    <h2>Reconciliation</h2>
+    <div id="recon" class="grid"><p class="muted">Loading…</p></div>
+
+    <h2>PSP payments</h2>
+    <div class="card"><table id="payments"></table></div>
+
+    <h2>PSP payouts</h2>
+    <div class="card"><table id="payouts"></table></div>
+
+    <h2>Escrow adjustments</h2>
+    <div class="card"><table id="adj"></table></div>
+  </main>
+  <script src="common.js"></script>
+  <script>
+    FS.header("ops.html", "Platform");
+    const $ = (id) => document.getElementById(id);
+    let cfg;
+
+    async function load() {
+      cfg = await FS.api("/api/config");
+      const [events, psp] = await Promise.all([FS.api("/api/events"), FS.api("/api/psp")]);
+      const names = Object.fromEntries(events.map((e) => [e.address.toLowerCase(), e.name]));
+      const users = Object.fromEntries(cfg.users.map((u) => [u.id, u.name]));
+      const byAddr = Object.fromEntries(cfg.users.map((u) => [u.address.toLowerCase(), u.name]));
+
+      $("recon").innerHTML = events.map((e) => { const L = e.ledger; const diff = BigInt(L.pspEscrow) - BigInt(L.requiredReserves); return `<div class="card">
+        <div class="row space"><h3>${FS.esc(e.name)}</h3>${FS.statusPill(e.status)}</div>
+        <table class="ledger" style="margin-top:6px">
+          <tr><td>Ledger requires (contract)</td><td class="num">${FS.brl(L.requiredReserves)}</td></tr>
+          <tr><td>PSP escrow balance</td><td class="num">${FS.brl(L.pspEscrow)}</td></tr>
+          <tr><td>Difference</td><td class="num">${diff === 0n ? '<span class="pill good">0.00 consistent</span>' : `<span class="pill bad">${FS.brl(diff)}</span>`}</td></tr>
+          <tr><td>Last on-chain attestation</td><td class="num">${L.attestedAt !== "0" ? `${FS.brl(L.attestedBalance)} at ${FS.date(Number(L.attestedAt))}` : "never"}</td></tr>
+        </table>
+        <div class="row" style="margin-top:10px">
+          <button onclick="reconcile('${e.address}', this)">Reconcile and post attestation</button>
+          <button class="warn" onclick="discrepancy('${e.address}', this)">Simulate PSP error (−R$ 10)</button>
+          <button class="ghost" onclick="fix('${e.address}', this)">PSP corrects balance</button>
+        </div>
+        <p class="muted">Settlement in the contract is blocked while the attested balance is below what the ledger requires.</p></div>`; }).join("");
+
+      $("payments").innerHTML = `<tr><th>Payment</th><th>Buyer</th><th>Event</th><th>Kind</th><th class="num">Amount</th><th>Method</th><th>Status</th><th></th></tr>` +
+        psp.payments.slice().reverse().map((p) => `<tr><td class="mono">${p.id}</td><td>${FS.esc(users[p.userId])}</td><td>${FS.esc(names[p.event.toLowerCase()] || "")}</td>
+          <td>${p.kind}${p.tokenId ? ` #${p.tokenId}` : ""}</td><td class="num">${FS.brl(p.amount)}</td><td>${p.method}</td>
+          <td>${statusPill(p.status)}${p.error ? `<div class="muted">${FS.esc(p.error)}</div>` : ""}</td>
+          <td>${p.status === "pending" ? `<button class="ghost" onclick="confirmPay('${p.id}', this)">Confirm</button>` : ""}
+              ${p.status === "fulfilled" ? `<button class="bad" onclick="chargeback('${p.id}', this)">Chargeback</button>` : ""}</td></tr>`).join("");
+
+      $("payouts").innerHTML = `<tr><th>When</th><th>Type</th><th>To</th><th class="num">Amount</th><th>Reference</th></tr>` +
+        psp.payouts.slice().reverse().map((p) => `<tr><td>${new Date(p.at).toLocaleTimeString()}</td><td>${p.kind}</td><td>${FS.esc(byAddr[p.to.toLowerCase()] || (p.to.toLowerCase() === cfg.platform.toLowerCase() ? "FairSeat" : FS.short(p.to)))}</td><td class="num">${FS.brl(p.amount)}</td><td class="muted">${FS.esc(p.ref || "")}</td></tr>`).join("");
+
+      $("adj").innerHTML = `<tr><th>When</th><th>Event</th><th class="num">Change</th><th>Note</th></tr>` +
+        psp.adjustments.slice().reverse().map((a) => `<tr><td>${new Date(a.at).toLocaleTimeString()}</td><td>${FS.esc(names[a.event] || "")}</td><td class="num">${FS.brl(a.delta)}</td><td>${FS.esc(a.note)}</td></tr>`).join("");
+    }
+
+    function statusPill(s) {
+      const c = { fulfilled: "good", pending: "warn", refunded: "warn", charged_back: "bad", confirmed: "accent" }[s] || "";
+      return `<span class="pill ${c}">${s.replace("_", " ")}</span>`;
+    }
+
+    window.reconcile = (ev, btn) => FS.run(btn, async () => {
+      const r = await FS.api(`/api/events/${ev}/reconcile`, {});
+      FS.toast(r.consistent ? "Attestation posted: PSP covers the ledger" : "Attestation posted: MISMATCH, settlement blocked", !r.consistent);
+      load();
+    });
+    window.discrepancy = (ev, btn) => FS.run(btn, async () => { await FS.api("/api/psp/discrepancy", { event: ev, amount: 1000 }); load(); });
+    window.fix = (ev, btn) => FS.run(btn, async () => { await FS.api("/api/psp/fix-discrepancy", { event: ev }); load(); });
+    window.confirmPay = (id, btn) => FS.run(btn, async () => { const r = await FS.api(`/api/psp/payments/${id}/confirm`, {}); FS.toast(r.status === "fulfilled" ? `Ticket #${r.tokenId} issued` : `Refused by contract, refunded: ${r.error}`, r.status !== "fulfilled"); load(); });
+    window.chargeback = (id, btn) => { if (confirm("Simulate a card chargeback for this payment?")) FS.run(btn, async () => {
+      const r = await FS.api(`/api/psp/payments/${id}/chargeback`, {});
+      FS.toast(r.returnedToSeller ? "Chargeback: resale undone, ticket back with the seller" : "Chargeback: ticket invalidated, seat back on sale");
+      load();
+    }); };
+
+    load().catch((e) => FS.toast(e.message, true));
+  </script>
+</body>
+</html>

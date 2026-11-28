@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FairSeat · Fan app</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <div class="row space">
+      <div>
+        <h1 id="hello">Fan app</h1>
+        <p class="sub" id="who"></p>
+      </div>
+      <label>Signed in with Google as
+        <select id="userSel"></select>
+      </label>
+    </div>
+    <div id="kycBox"></div>
+    <div class="tabs" id="tabs">
+      <button data-t="events" class="on">Events</button>
+      <button data-t="tickets">My tickets</button>
+      <button data-t="market">Resale market</button>
+      <button data-t="wallet">Refunds &amp; payouts</button>
+    </div>
+    <section id="view"></section>
+  </main>
+  <script src="/vendor/qrcode.js"></script>
+  <script src="common.js"></script>
+  <script src="device.js"></script>
+  <script>
+    FS.header("fan.html", "Fan");
+    let cfg, me, tab = "events", qrTimers = [];
+    const view = document.getElementById("view");
+
+    async function boot() {
+      cfg = await FS.api("/api/config");
+      const fans = cfg.users.filter((u) => u.role === "fan");
+      const sel = document.getElementById("userSel");
+      const saved = localStorage.getItem("fs-user") || fans[0].id;
+      sel.innerHTML = fans.map((u) => `<option value="${u.id}" ${u.id === saved ? "selected" : ""}>${FS.esc(u.name)} (${u.email})</option>`).join("");
+      sel.onchange = () => { localStorage.setItem("fs-user", sel.value); login(); };
+      document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = b.dataset.t; document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b)); render(); }));
+      await login();
+    }
+
+    async function login() {
+      const id = document.getElementById("userSel").value;
+      cfg = await FS.api("/api/config");
+      me = cfg.users.find((u) => u.id === id);
+      await Device.register(me.id);
+      document.getElementById("hello").textContent = `Hi, ${me.name.split(" ")[0]}`;
+      document.getElementById("who").innerHTML = `Custodial wallet <span class="mono">${FS.short(me.address)}</span> · you never need crypto, gas is paid by FairSeat`;
+      document.getElementById("kycBox").innerHTML = me.kyc
+        ? `<p class="muted">Identity verified: CPF ${me.cpfMasked} <span class="pill good">KYC ok</span></p>`
+        : `<div class="notice">Verify your CPF to buy tickets. <input id="cpf" placeholder="000.000.000-00"> <button id="kycBtn">Verify</button></div>`;
+      const kb = document.getElementById("kycBtn");
+      if (kb) kb.onclick = () => FS.run(kb, async () => { await FS.api("/api/kyc", { userId: me.id, cpf: document.getElementById("cpf").value }); FS.toast("CPF verified"); login(); });
+      render();
+    }
+
+    function clearQr() { qrTimers.forEach(clearInterval); qrTimers = []; }
+
+    async function render() {
+      clearQr();
+      view.innerHTML = '<p class="muted">Loading from the blockchain…</p>';
+      if (tab === "events") return renderEvents();
+      if (tab === "tickets") return renderTickets();
+      if (tab === "market") return renderMarket();
+      return renderWallet();
+    }
+
+    async function renderEvents() {
+      const events = await FS.api("/api/events");
+      view.innerHTML = events.map((e) => `<div class="card" style="margin-bottom:14px">
+        <div class="row space"><h3>${FS.esc(e.name)}</h3>${FS.statusPill(e.status)}</div>
+        <p class="muted">${FS.date(e.startsAt)} · resale closes ${FS.date(e.resaleClosesAt)} · max ${e.maxPerIdentity} tickets per CPF</p>
+        <table><tr><th>Ticket</th><th class="num">Face value</th><th class="num">Service fee</th><th class="num">You pay</th><th class="num">Left</th><th></th></tr>
+        ${e.categories.map((c) => `<tr><td>${FS.esc(c.name)} ${c.half ? '<span class="pill">meia</span>' : ""}</td>
+          <td class="num">${FS.brl(c.face)}</td><td class="num">${FS.brl(c.serviceFee)}</td><td class="num"><b>${FS.brl(c.buyerTotal)}</b></td>
+          <td class="num">${c.capacity - c.sold}</td>
+          <td><button ${e.status !== "Scheduled" || c.sold >= c.capacity ? "disabled" : ""} onclick="checkout('${e.address}','primary',${c.id},'${FS.esc(c.name)}')">Buy</button></td></tr>`).join("")}
+        </table></div>`).join("") || '<p class="muted">No events yet.</p>';
+    }
+
+    window.checkout = async (event, kind, ref, label) => {
+      const m = FS.modal(`<h3>Checkout</h3><p class="muted">${FS.esc(label)}</p>
+        <label>Payment method <select id="pm"><option value="pix">Pix (default)</option><option value="card">Credit card (3-D Secure)</option></select></label>
+        <div id="payBox" style="margin-top:12px"><button id="startPay">Continue</button></div>`);
+      m.querySelector("#startPay").onclick = (ev) => FS.run(ev.target, async () => {
+        const body = { userId: me.id, event, kind, method: m.querySelector("#pm").value };
+        if (kind === "primary") body.category = ref; else body.tokenId = ref;
+        const p = await FS.api("/api/checkout", body);
+        m.querySelector("#payBox").innerHTML = `<p>Amount: <b>${FS.brl(p.amount)}</b> · paid to the FairSeat escrow account at the PSP</p>
+          <p class="muted">Pix copy-and-paste code</p><div class="mono card flat">${FS.esc(p.pixCode)}</div>
+          <p class="muted" style="margin-top:10px">Demo: simulate that the bank confirmed the payment.</p>
+          <button id="paid">Simulate payment confirmed</button>`;
+        m.querySelector("#paid").onclick = (e2) => FS.run(e2.target, async () => {
+          const r = await FS.api(`/api/psp/payments/${p.id}/confirm`, {});
+          if (r.status === "fulfilled") {
+            m.querySelector("#payBox").innerHTML = `<div class="verdict ok">Ticket #${r.tokenId} is yours<small>Recorded on-chain · tx <span class="mono">${FS.short(r.txHash)}</span></small></div>
+              ${r.split ? `<div class="split"><div><b>${FS.brl(r.amount)}</b><span>you paid</span></div><div><b>${FS.brl(r.split.seller)}</b><span>to the seller</span></div><div><b>${FS.brl(r.split.royalty)}</b><span>royalty to organizer</span></div><div><b>${FS.brl(r.split.resaleFee)}</b><span>FairSeat fee</span></div></div>` : ""}
+              <button style="margin-top:12px" onclick="this.closest('.modal-bg').remove(); tab='tickets'; document.querySelector('[data-t=tickets]').click()">See my ticket</button>`;
+          } else {
+            m.querySelector("#payBox").innerHTML = `<div class="verdict no">Purchase refused by the contract<small>${FS.esc(r.error)}</small></div>
+              <p>The PSP refunded your ${FS.brl(r.amount)} automatically, so no money is left without a ticket.</p>`;
+          }
+        });
+      });
+    };
+
+    async function renderTickets() {
+      const data = await FS.api(`/api/users/${me.id}/tickets`);
+      const tickets = data.tickets.filter((t) => !t.balanceOnly);
+      view.innerHTML = tickets.map((t) => `<div class="card" style="margin-bottom:14px" id="t-${t.event}-${t.tokenId}">
+        <div class="row space"><h3>${FS.esc(t.eventName)} · ticket #${t.tokenId}</h3>${FS.statusPill(t.status)}</div>
+        <p class="muted">${FS.esc(t.categoryName)} · face value ${FS.brl(t.face)} · you paid ${FS.brl(t.holderPaid)} (${t.acquiredBy}) · ${FS.date(t.startsAt)}</p>
+        ${t.status === "Valid" ? `<div class="qrbox"><div class="qr"></div><div><b>Show this at the door</b><div class="timer">Code changes every 15 s and is signed by this phone. Screenshots stop working.</div>
+          <button class="ghost" style="margin-top:8px" onclick="copyCode(this)">Copy code (for the demo scanner)</button></div></div>` : ""}
+        ${t.status === "Valid" ? resaleBlock(t) : ""}
+      </div>`).join("") || '<p class="muted">No tickets yet. Buy one in Events.</p>';
+      for (const t of tickets.filter((x) => x.status === "Valid")) {
+        const box = document.querySelector(`#t-${t.event}-${t.tokenId} .qr`);
+        const draw = async () => {
+          const code = await Device.qrPayload(me.id, t.event, t.tokenId);
+          box.dataset.code = code;
+          const qr = qrcode(0, "L"); qr.addData(code); qr.make();
+          box.innerHTML = qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true });
+        };
+        draw(); qrTimers.push(setInterval(draw, 15000));
+      }
+      tickets.filter((t) => t.status === "Valid" && t.listingPrice === "0").forEach((t) => quote(t.event, t.tokenId));
+    }
+
+    window.copyCode = (btn) => {
+      const code = btn.closest(".qrbox").querySelector(".qr").dataset.code;
+      navigator.clipboard.writeText(code).then(() => FS.toast("Code copied. Paste it in the door scanner."), () => prompt("Copy this code", code));
+    };
+
+    function resaleBlock(t) {
+      const closed = Date.now() / 1000 > t.resaleClosesAt;
+      if (t.listingPrice !== "0") return `<div class="notice" style="margin-top:10px">Listed for <b>${FS.brl(t.listingPrice)}</b>. <button class="ghost" onclick="unlist('${t.event}',${t.tokenId})">Remove listing</button></div>`;
+      return `<details style="margin-top:12px"><summary><b>Can't go? Resell this ticket</b></summary>
+        <div class="row" style="margin-top:10px"><label>Price the buyer pays (R$)<input type="number" step="0.01" id="p-${t.tokenId}" value="${(Number(t.face) * 1.1 / 100).toFixed(2)}" oninput="quote('${t.event}',${t.tokenId})"></label>
+        <button ${closed ? "disabled" : ""} onclick="list('${t.event}',${t.tokenId}, this)">List for resale</button>
+        <button class="ghost" onclick="directTransfer('${t.event}',${t.tokenId}, this)">Send to a friend's wallet</button></div>
+        <div id="q-${t.tokenId}" class="split"></div>${closed ? '<p class="muted">Resale is closed for this event.</p>' : ""}</details>`;
+    }
+
+    window.quote = async (event, tokenId) => {
+      const el = document.getElementById(`p-${tokenId}`); if (!el) return;
+      const price = Math.round(Number(el.value) * 100);
+      const q = await FS.api(`/api/events/${event}/quote?tokenId=${tokenId}&price=${price}`);
+      const out = price > Number(q.cap) ? `<div style="grid-column:1/-1;color:var(--bad)">Above the cap. Maximum is ${FS.brl(q.cap)} (110% of face value, all-in).</div>`
+        : price < Number(q.floor) ? `<div style="grid-column:1/-1;color:var(--bad)">Below the floor of ${FS.brl(q.floor)}.</div>`
+        : `<div><b>${FS.brl(price)}</b><span>buyer pays (all-in)</span></div><div><b>${FS.brl(q.sellerProceeds)}</b><span>you receive</span></div><div><b>${FS.brl(q.royalty)}</b><span>organizer royalty</span></div><div><b>${FS.brl(q.resaleFee)}</b><span>FairSeat fee</span></div>`;
+      document.getElementById(`q-${tokenId}`).innerHTML = out + `<div style="grid-column:1/-1" class="muted">Allowed range ${FS.brl(q.floor)} to ${FS.brl(q.cap)}, computed by the contract.</div>`;
+    };
+
+    window.list = (event, tokenId, btn) => FS.run(btn, async () => {
+      const price = Math.round(Number(document.getElementById(`p-${tokenId}`).value) * 100);
+      await FS.api("/api/list", { userId: me.id, event, tokenId, price });
+      FS.toast("Listed on the resale market"); render();
+    }).catch(() => {});
+
+    window.unlist = (event, tokenId) => FS.api("/api/unlist", { userId: me.id, event, tokenId }).then(() => { FS.toast("Listing removed"); render(); }, (e) => FS.toast(e.message, true));
+
+    window.directTransfer = (event, tokenId, btn) => FS.run(btn, async () => {
+      const other = cfg.users.find((u) => u.role === "fan" && u.id !== me.id);
+      const r = await FS.api("/api/try-direct-transfer", { userId: me.id, toUserId: other.id, event, tokenId });
+      FS.modal(r.blocked ? `<div class="verdict no">Blocked by the smart contract<small>${FS.esc(r.reason)}</small></div><p>Tickets can only change hands through the FairSeat resale market, under the price cap. This is what stops side deals at scalper prices.</p>`
+        : `<div class="verdict ok">Transferred</div>`);
+    });
+
+    async function renderMarket() {
+      const events = await FS.api("/api/events");
+      const rows = [];
+      for (const e of events) {
+        const full = await FS.api(`/api/events/${e.address}`);
+        full.tickets.filter((t) => t.listingPrice !== "0" && t.ownerId !== me.id).forEach((t) => rows.push({ e: full, t }));
+      }
+      view.innerHTML = rows.length ? `<div class="card"><table><tr><th>Event</th><th>Ticket</th><th>Seller</th><th class="num">First-hand price</th><th class="num">You pay (all-in)</th><th></th></tr>
+        ${rows.map(({ e, t }) => { const c = e.categories[t.category]; return `<tr><td>${FS.esc(e.name)}</td><td>#${t.tokenId} ${FS.esc(t.categoryName)}</td><td>${FS.esc(t.ownerName || FS.short(t.owner))}</td>
+          <td class="num">${FS.brl(c.buyerTotal)}</td><td class="num"><b>${FS.brl(t.listingPrice)}</b></td>
+          <td><button onclick="checkout('${e.address}','resale',${t.tokenId},'Resale ticket #${t.tokenId}')">Buy</button></td></tr>`; }).join("")}</table>
+        <p class="muted" style="margin:10px 0 0">A resold ticket never costs more than a first-hand one. The price includes everything.</p></div>` : '<p class="muted">Nothing listed right now.</p>';
+    }
+
+    async function renderWallet() {
+      const data = await FS.api(`/api/users/${me.id}/tickets`);
+      const bal = data.tickets.filter((t) => t.balanceOnly);
+      view.innerHTML = `<h2>Still owed to you</h2>${bal.length ? `<div class="card"><table><tr><th>Event</th><th class="num">Refund owed</th><th class="num">Resale proceeds owed</th></tr>
+        ${bal.map((b) => `<tr><td>${FS.esc(b.eventName)}</td><td class="num">${FS.brl(b.refundOwed)}</td><td class="num">${FS.brl(b.sellerOwed)}</td></tr>`).join("")}</table>
+        <p class="muted">Resale proceeds are paid after the event (or after a cancellation), so a chargeback can still be undone safely.</p></div>` : '<p class="muted">Nothing pending.</p>'}
+        <h2>Money received by Pix</h2>${data.payouts.length ? `<div class="card"><table><tr><th>When</th><th>Type</th><th class="num">Amount</th></tr>${data.payouts.map((p) => `<tr><td>${new Date(p.at).toLocaleString()}</td><td>${p.kind}</td><td class="num">${FS.brl(p.amount)}</td></tr>`).join("")}</table></div>` : '<p class="muted">No payouts yet.</p>'}
+        <h2>My payments</h2>${data.payments.length ? `<div class="card"><table><tr><th>Payment</th><th>Kind</th><th class="num">Amount</th><th>Status</th></tr>${data.payments.map((p) => `<tr><td class="mono">${p.id}</td><td>${p.kind}</td><td class="num">${FS.brl(p.amount)}</td><td>${p.status}${p.error ? `<div class="muted">${FS.esc(p.error)}</div>` : ""}</td></tr>`).join("")}</table></div>` : '<p class="muted">No payments yet.</p>'}`;
+    }
+
+    boot().catch((e) => (view.innerHTML = `<div class="notice">${FS.esc(e.message)}</div>`));
+  </script>
+</body>
+</html>

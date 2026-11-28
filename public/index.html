@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FairSeat MVP</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <h1>FairSeat MVP</h1>
+    <p class="sub">Tickets as NFTs with a resale cap enforced by a smart contract. Money stays with a (simulated) licensed PSP; the contract is the ledger.</p>
+    <div class="grid">
+      <a class="card" href="fan.html" style="text-decoration:none;color:inherit"><h3>Fan app</h3><p class="muted">Buy with Pix, see your rotating QR, resell under the cap, get refunds.</p></a>
+      <a class="card" href="organizer.html" style="text-decoration:none;color:inherit"><h3>Organizer</h3><p class="muted">Create events, follow sales and royalties, close resale, cancel or settle.</p></a>
+      <a class="card" href="staff.html" style="text-decoration:none;color:inherit"><h3>Door staff</h3><p class="muted">Download the signed snapshot, validate QR codes offline, sync check-ins.</p></a>
+      <a class="card" href="ops.html" style="text-decoration:none;color:inherit"><h3>Platform &amp; PSP console</h3><p class="muted">Payments, chargebacks, reconciliation with on-chain attestations, payouts.</p></a>
+    </div>
+
+    <h2>The pricing rule (one example: a R$ 100 ticket)</h2>
+    <div class="card">
+      <table>
+        <tr><th>Step</th><th class="num">Buyer pays</th><th class="num">Seller gets</th><th class="num">Organizer gets</th><th class="num">FairSeat gets</th></tr>
+        <tr><td>First-hand sale</td><td class="num">R$ 110.00</td><td class="num">–</td><td class="num">R$ 100.00 face value</td><td class="num">R$ 10.00 service fee</td></tr>
+        <tr><td>Resale at the cap</td><td class="num">R$ 110.00</td><td class="num">R$ 100.00</td><td class="num">R$ 5.00 royalty</td><td class="num">R$ 5.00 resale fee</td></tr>
+        <tr><td>Resale at R$ 80</td><td class="num">R$ 80.00</td><td class="num">R$ 70.00</td><td class="num">R$ 5.00</td><td class="num">R$ 5.00</td></tr>
+        <tr><td>Listing at R$ 110.01 or R$ 49.99</td><td colspan="4">Rejected by the contract (above cap / below floor)</td></tr>
+      </table>
+      <p class="muted" style="margin:10px 0 0">The cap applies to what the resale buyer pays, all-in. A resold ticket never costs more than a first-hand one, and a seller never gets more than the face value.</p>
+    </div>
+
+    <h2>Network</h2>
+    <div class="card small" id="cfg">Loading…</div>
+  </main>
+  <script src="common.js"></script>
+  <script>
+    FS.api("/api/config").then((c) => {
+      document.getElementById("cfg").innerHTML = `Chain id <b>${c.chainId}</b>${c.isLocal ? " (local Hardhat node)" : ""} · RPC ${FS.esc(c.rpcUrl)}<br>
+        Registry <span class="mono">${c.registry}</span><br>Payment oracle <span class="mono">${c.oracle}</span>`;
+    }).catch((e) => (document.getElementById("cfg").textContent = "Backend not reachable: " + e.message));
+  </script>
+</body>
+</html>

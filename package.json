@@ -1,0 +1,30 @@
+{
+  "name": "fairseat-mvp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FairSeat PD3 MVP: capped NFT ticket resale with PSP reconciliation (INE5458)",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "chain": "hardhat node",
+    "start": "node server/index.js",
+    "e2e": "node scripts/e2e.js",
+    "demo:prep": "node scripts/prep-demo.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-chai-matchers": "^2.1.2",
+    "@nomicfoundation/hardhat-ethers": "^3.1.4",
+    "@nomicfoundation/hardhat-network-helpers": "^1.1.2",
+    "chai": "^4.5.0",
+    "ethers": "^6.17.0",
+    "hardhat": "^2.30.0",
+    "solc": "^0.8.28"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.6.1",
+    "express": "^4.22.3",
+    "jsqr": "^1.4.0",
+    "qrcode-generator": "^1.5.2"
+  }
+}
